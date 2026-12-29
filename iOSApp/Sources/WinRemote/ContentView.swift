@@ -130,7 +130,7 @@ private struct MainControlView: View {
             }
             .onChange(of: selectedTab) { _, newTab in
                 if newTab == 1 {
-                    client.startScreenStream(fps: 10, maxWidth: 1280, quality: 55)
+                    client.startScreenStream(fps: 15, maxWidth: 1600, quality: 65)
                 } else {
                     client.stopScreenStream()
                 }
@@ -258,58 +258,163 @@ private struct TrackpadTab: View {
 }
 
 private struct ScreenTab: View {
+    enum TouchMode: String, CaseIterable {
+        case touch = "Chạm"
+        case scroll = "Cuộn"
+        case pan = "Di chuyển"
+    }
+
     @EnvironmentObject private var client: RemoteClient
     @State private var zoom: CGFloat = 1.0
+    @State private var lastZoom: CGFloat = 1.0
+    @State private var pan: CGSize = .zero
+    @State private var lastPan: CGSize = .zero
+    @State private var touchMode: TouchMode = .touch
+    @State private var isDraggingPC = false
+    @State private var lastScrollY: CGFloat = 0
 
     var body: some View {
-        VStack(spacing: 10) {
-            GeometryReader { geo in
+        VStack(spacing: 8) {
+            GeometryReader { outer in
                 ZStack {
                     Color.black
                     if let image = client.latestFrame {
+                        let aspect = max(0.1, image.size.width / max(1, image.size.height))
+                        let fitted = fittedSize(for: outer.size, aspect: aspect)
+
                         Image(uiImage: image)
                             .resizable()
-                            .scaledToFit()
-                            .scaleEffect(zoom)
+                            .frame(width: fitted.width, height: fitted.height)
                             .contentShape(Rectangle())
                             .gesture(
-                                SpatialTapGesture()
+                                SpatialTapGesture(count: 2)
                                     .onEnded { value in
-                                        let w = max(1, geo.size.width)
-                                        let h = max(1, geo.size.height)
-                                        let nx = min(max(value.location.x / w, 0), 1)
-                                        let ny = min(max(value.location.y / h, 0), 1)
+                                        let (nx, ny) = normalizedPoint(value.location, in: fitted)
+                                        client.moveMouseAbsolute(nx: nx, ny: ny)
+                                        client.click(button: "left", action: "double")
+                                    }
+                            )
+                            .simultaneousGesture(
+                                SpatialTapGesture(count: 1)
+                                    .onEnded { value in
+                                        let (nx, ny) = normalizedPoint(value.location, in: fitted)
                                         client.moveMouseAbsolute(nx: nx, ny: ny)
                                         client.click(button: "left")
                                     }
                             )
-                            .gesture(
-                                MagnifyGesture()
-                                    .onChanged { value in
-                                        zoom = min(max(value.magnification, 1.0), 4.0)
+                            .simultaneousGesture(
+                                LongPressGesture(minimumDuration: 0.45)
+                                    .sequenced(before: DragGesture(minimumDistance: 0))
+                                    .onEnded { value in
+                                        if case .second(true, let drag) = value, let loc = drag?.location {
+                                            let (nx, ny) = normalizedPoint(loc, in: fitted)
+                                            client.moveMouseAbsolute(nx: nx, ny: ny)
+                                        }
+                                        client.click(button: "right")
                                     }
                             )
+                            .simultaneousGesture(
+                                DragGesture(minimumDistance: 8)
+                                    .onChanged { value in
+                                        switch touchMode {
+                                        case .touch:
+                                            let (nx, ny) = normalizedPoint(value.location, in: fitted)
+                                            if !isDraggingPC {
+                                                let (sx, sy) = normalizedPoint(value.startLocation, in: fitted)
+                                                client.moveMouseAbsolute(nx: sx, ny: sy)
+                                                client.click(button: "left", action: "down")
+                                                isDraggingPC = true
+                                            }
+                                            client.moveMouseAbsolute(nx: nx, ny: ny)
+                                        case .scroll:
+                                            let deltaY = value.translation.height - lastScrollY
+                                            lastScrollY = value.translation.height
+                                            client.scroll(dy: Int(deltaY * 4))
+                                        case .pan:
+                                            pan = CGSize(
+                                                width: lastPan.width + value.translation.width,
+                                                height: lastPan.height + value.translation.height
+                                            )
+                                        }
+                                    }
+                                    .onEnded { _ in
+                                        if isDraggingPC {
+                                            client.click(button: "left", action: "up")
+                                            isDraggingPC = false
+                                        }
+                                        lastScrollY = 0
+                                        lastPan = pan
+                                    }
+                            )
+                            .scaleEffect(zoom)
+                            .offset(pan)
                     } else {
                         ProgressView("Đang tải màn hình PC...")
                             .tint(.white)
                             .foregroundStyle(.white)
                     }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .clipped()
+                .gesture(
+                    MagnifyGesture()
+                        .onChanged { value in
+                            zoom = min(max(lastZoom * value.magnification, 1.0), 4.0)
+                        }
+                        .onEnded { _ in
+                            lastZoom = zoom
+                            if zoom <= 1.01 {
+                                pan = .zero
+                                lastPan = .zero
+                            }
+                        }
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
+            .padding(.horizontal, 6)
+
+            // Touch mode selector
+            Picker("Chế độ chạm", selection: $touchMode) {
+                ForEach(TouchMode.allCases, id: \.self) { mode in
+                    Text(mode.rawValue).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
             .padding(.horizontal)
 
-            HStack(spacing: 12) {
-                Button("Click Trái") { client.click(button: "left") }
+            HStack(spacing: 10) {
+                Button("Trái") { client.click(button: "left") }
                     .buttonStyle(.bordered)
-                Button("Click Phải") { client.click(button: "right") }
+                Button("Đúp") { client.click(button: "left", action: "double") }
                     .buttonStyle(.bordered)
-                Button("Reset Zoom") { zoom = 1.0 }
+                Button("Phải") { client.click(button: "right") }
                     .buttonStyle(.bordered)
+                Button("Reset") {
+                    zoom = 1.0
+                    lastZoom = 1.0
+                    pan = .zero
+                    lastPan = .zero
+                }
+                .buttonStyle(.bordered)
             }
-            .padding(.bottom, 8)
+            .padding(.bottom, 6)
         }
-        .padding(.top, 8)
+        .padding(.top, 4)
+    }
+
+    private func fittedSize(for container: CGSize, aspect: CGFloat) -> CGSize {
+        let w = max(1, container.width)
+        let h = max(1, container.height)
+        if w / h > aspect {
+            return CGSize(width: h * aspect, height: h)
+        } else {
+            return CGSize(width: w, height: w / aspect)
+        }
+    }
+
+    private func normalizedPoint(_ point: CGPoint, in size: CGSize) -> (Double, Double) {
+        let nx = min(max(Double(point.x / max(1, size.width)), 0), 1)
+        let ny = min(max(Double(point.y / max(1, size.height)), 0), 1)
+        return (nx, ny)
     }
 }
 

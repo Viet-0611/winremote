@@ -2,10 +2,14 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Net.WebSockets;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using WindowsAgent;
+
+// Ensure 100% physical screen capture & exact cursor mapping regardless of Windows DPI scaling (125%, 150%, etc.)
+EnablePerMonitorDpiAwareness();
 
 int port = 8765;
 string? customPin = null;
@@ -338,3 +342,25 @@ static double GetDouble(JsonElement root, string prop, double fallback = 0)
 
 static string GetString(JsonElement root, string prop, string fallback = "")
     => root.TryGetProperty(prop, out var el) && el.ValueKind == JsonValueKind.String ? el.GetString() ?? fallback : fallback;
+
+static void EnablePerMonitorDpiAwareness()
+{
+    try
+    {
+        // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
+        if (!SetProcessDpiAwarenessContext((nint)(-4)))
+        {
+            SetProcessDPIAware();
+        }
+    }
+    catch
+    {
+        try { SetProcessDPIAware(); } catch { }
+    }
+
+    [DllImport("user32.dll")]
+    static extern bool SetProcessDpiAwarenessContext(nint dpiContext);
+
+    [DllImport("user32.dll")]
+    static extern bool SetProcessDPIAware();
+}
