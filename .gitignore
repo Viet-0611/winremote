@@ -1,0 +1,16 @@
+# .NET build outputs
+WindowsAgent/bin/
+WindowsAgent/obj/
+
+# iOS / Xcode / SwiftPM build outputs
+iOSApp/.build/
+iOSApp/build/
+iOSApp/Payload/
+iOSApp/*.xcodeproj/
+iOSApp/*.ipa
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vs/
+.vscode/

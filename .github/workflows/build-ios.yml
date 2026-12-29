@@ -1,0 +1,54 @@
+name: Build iOS IPA
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'iOSApp/**'
+      - '.github/workflows/build-ios.yml'
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: iOSApp
+        run: xcodegen generate
+
+      - name: Build unsigned iOS app
+        working-directory: iOSApp
+        run: |
+          xcodebuild \
+            -project WinRemote.xcodeproj \
+            -scheme WinRemote \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package IPA
+        working-directory: iOSApp
+        run: |
+          rm -rf Payload WinRemote.ipa
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/WinRemote.app Payload/
+          zip -qry WinRemote.ipa Payload
+          ls -lh WinRemote.ipa
+
+      - name: Upload WinRemote.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WinRemote-ipa
+          path: iOSApp/WinRemote.ipa
+          retention-days: 30
