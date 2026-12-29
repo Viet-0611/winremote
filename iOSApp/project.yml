@@ -29,7 +29,6 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         NSLocalNetworkUsageDescription: WinRemote needs local network access to connect to your Windows PC.
         NSAppTransportSecurity:
-          NSAllowsLocalNetworking: true
           NSAllowsArbitraryLoads: true
     settings:
       base:
