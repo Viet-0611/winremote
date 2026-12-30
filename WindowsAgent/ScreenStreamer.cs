@@ -8,6 +8,19 @@ internal sealed class ScreenStreamer
     private static readonly ImageCodecInfo? JpegCodec =
         ImageCodecInfo.GetImageEncoders().FirstOrDefault(e => e.FormatID == ImageFormat.Jpeg.Guid);
 
+    public byte[]? CaptureJpegSafe(int maxWidth = 1280, long quality = 55)
+    {
+        try
+        {
+            return CaptureJpeg(maxWidth, quality);
+        }
+        catch
+        {
+            // Lock screen / UAC / session switch temporarily denies CopyFromScreen
+            return null;
+        }
+    }
+
     public byte[] CaptureJpeg(int maxWidth = 1280, long quality = 55)
     {
         var bounds = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);

@@ -24,78 +24,186 @@ final class RemoteClient: ObservableObject {
     @Published var port: String {
         didSet { UserDefaults.standard.set(port, forKey: "winremote.port") }
     }
-    @Published var pin: String = ""
+    @Published var pin: String {
+        didSet { UserDefaults.standard.set(pin, forKey: "winremote.pin") }
+    }
+    @Published var recentHosts: [String]
 
+    private let session: URLSession
     private var webSocketTask: URLSessionWebSocketTask?
     private var receiveTask: Task<Void, Never>?
+    private var connectTimeoutTask: Task<Void, Never>?
+    private var pingTask: Task<Void, Never>?
+    private var connectionGeneration: Int = 0
+    private var lastActivityTime: ContinuousClock.Instant = .now
 
     var isConnected: Bool {
         if case .connected = state { return true }
         return false
     }
 
+    var isBusyConnecting: Bool {
+        state == .connecting || state == .authenticating
+    }
+
     init() {
-        self.host = UserDefaults.standard.string(forKey: "winremote.host") ?? "192.168.1.10"
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 8
+        config.timeoutIntervalForResource = 15
+        config.waitsForConnectivity = false
+        self.session = URLSession(configuration: config)
+
+        let savedHost = UserDefaults.standard.string(forKey: "winremote.host") ?? "192.168.101.111"
+        self.host = savedHost
         self.port = UserDefaults.standard.string(forKey: "winremote.port") ?? "8765"
+        self.pin = UserDefaults.standard.string(forKey: "winremote.pin") ?? ""
+
+        let savedRecent = UserDefaults.standard.stringArray(forKey: "winremote.recentHosts") ?? []
+        if savedRecent.isEmpty {
+            self.recentHosts = ["192.168.101.111", "100.90.190.92"]
+        } else {
+            self.recentHosts = savedRecent
+        }
     }
 
     func connect() {
-        disconnect()
+        cancelConnectionInternal(resetState: false)
 
         let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedPort = port.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedPin = pin.trimmingCharacters(in: .whitespacesAndNewlines)
 
         guard !trimmedHost.isEmpty,
+              let portNum = Int(trimmedPort), portNum > 0, portNum <= 65535,
               let url = URL(string: "ws://\(trimmedHost):\(trimmedPort)/ws") else {
             state = .failed("Địa chỉ IP hoặc cổng không hợp lệ")
             return
         }
 
+        connectionGeneration &+= 1
+        let gen = connectionGeneration
+
         state = .connecting
-        let task = URLSession.shared.webSocketTask(with: url)
+        lastActivityTime = .now
+
+        let task = session.webSocketTask(with: url)
         self.webSocketTask = task
         task.resume()
 
         state = .authenticating
         sendJSON(["type": "auth", "pin": trimmedPin])
-        listen(task: task)
+        listen(task: task, generation: gen)
+
+        // Hard timeout so UI never hangs forever on "Đang kết nối..."
+        connectTimeoutTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .seconds(6))
+            } catch {
+                return
+            }
+            guard let self, self.connectionGeneration == gen, !self.isConnected else { return }
+            self.failConnection(
+                generation: gen,
+                message: "Hết thời gian chờ kết nối tới \(trimmedHost):\(trimmedPort). Kiểm tra WindowsAgent, Wi-Fi hoặc Tailscale."
+            )
+        }
+    }
+
+    func cancelConnecting() {
+        disconnect()
     }
 
     func disconnect() {
+        cancelConnectionInternal(resetState: true)
+    }
+
+    private func cancelConnectionInternal(resetState: Bool) {
+        connectionGeneration &+= 1
+        connectTimeoutTask?.cancel()
+        connectTimeoutTask = nil
+        pingTask?.cancel()
+        pingTask = nil
         receiveTask?.cancel()
         receiveTask = nil
         webSocketTask?.cancel(with: .normalClosure, reason: nil)
         webSocketTask = nil
         latestFrame = nil
-        state = .disconnected
+        if resetState {
+            state = .disconnected
+        }
     }
 
-    private func listen(task: URLSessionWebSocketTask) {
+    private func failConnection(generation: Int, message: String) {
+        guard connectionGeneration == generation else { return }
+        cancelConnectionInternal(resetState: false)
+        state = .failed(message)
+    }
+
+    private func recordRecentHost(_ value: String) {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        var list = recentHosts.filter { $0 != trimmed }
+        list.insert(trimmed, at: 0)
+        if list.count > 4 {
+            list = Array(list.prefix(4))
+        }
+        recentHosts = list
+        UserDefaults.standard.set(list, forKey: "winremote.recentHosts")
+    }
+
+    private func startHeartbeat(generation: Int) {
+        pingTask?.cancel()
+        pingTask = Task { [weak self] in
+            while !Task.isCancelled {
+                do {
+                    try await Task.sleep(for: .seconds(8))
+                } catch {
+                    break
+                }
+                guard let self, self.connectionGeneration == generation, self.isConnected else { break }
+
+                let elapsed = self.lastActivityTime.duration(to: .now)
+                if elapsed > .seconds(24) {
+                    self.failConnection(
+                        generation: generation,
+                        message: "Mất phản hồi từ máy tính Windows. Hãy kết nối lại."
+                    )
+                    break
+                }
+                self.sendJSON(["type": "ping"])
+            }
+        }
+    }
+
+    private func listen(task: URLSessionWebSocketTask, generation: Int) {
         receiveTask = Task { [weak self] in
             while !Task.isCancelled {
                 do {
                     let message = try await task.receive()
-                    guard let self else { return }
+                    guard let self, self.connectionGeneration == generation else { return }
+                    self.lastActivityTime = .now
+
                     switch message {
                     case .string(let text):
-                        await self.handleTextMessage(text)
+                        await self.handleTextMessage(text, generation: generation)
                     case .data(let data):
-                        if let image = UIImage(data: data) {
-                            await MainActor.run {
-                                self.latestFrame = image
-                            }
+                        // Decode JPEG off the main thread for smoother FPS and responsive touch
+                        let decoded = await Task.detached(priority: .userInitiated) {
+                            UIImage(data: data)
+                        }.value
+                        if let image = decoded, self.connectionGeneration == generation {
+                            self.latestFrame = image
                         }
                     @unknown default:
                         break
                     }
                 } catch {
                     guard let self else { return }
-                    if !Task.isCancelled {
-                        await MainActor.run {
-                            self.state = .failed("Mất kết nối: \(error.localizedDescription)")
-                            self.webSocketTask = nil
-                        }
+                    if !Task.isCancelled && self.connectionGeneration == generation {
+                        self.failConnection(
+                            generation: generation,
+                            message: "Mất kết nối: \(error.localizedDescription)"
+                        )
                     }
                     break
                 }
@@ -103,8 +211,9 @@ final class RemoteClient: ObservableObject {
         }
     }
 
-    private func handleTextMessage(_ text: String) async {
-        guard let data = text.data(using: .utf8),
+    private func handleTextMessage(_ text: String, generation: Int) async {
+        guard connectionGeneration == generation,
+              let data = text.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let type = json["type"] as? String else {
             return
@@ -112,14 +221,19 @@ final class RemoteClient: ObservableObject {
 
         switch type {
         case "auth_ok":
+            connectTimeoutTask?.cancel()
+            connectTimeoutTask = nil
             let machine = (json["machine"] as? String) ?? "Windows PC"
             screenWidth = (json["width"] as? Int) ?? 1920
             screenHeight = (json["height"] as? Int) ?? 1080
+            recordRecentHost(host)
             state = .connected(machine: machine)
+            startHeartbeat(generation: generation)
         case "auth_error":
             let msg = (json["message"] as? String) ?? "Sai mã PIN"
-            disconnect()
-            state = .failed(msg)
+            failConnection(generation: generation, message: msg)
+        case "pong":
+            lastActivityTime = .now
         default:
             break
         }

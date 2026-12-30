@@ -78,32 +78,42 @@ app.Map("/ws", async context =>
 
     bool authenticated = false;
     var sendLock = new SemaphoreSlim(1, 1);
+    var streamLock = new SemaphoreSlim(1, 1);
+    bool connectionClosed = false;
     CancellationTokenSource? streamCts = null;
     Task? streamTask = null;
 
     async Task SendJsonAsync(object payload, CancellationToken ct)
     {
-        if (ws.State != WebSocketState.Open) return;
+        if (connectionClosed || ws.State != WebSocketState.Open) return;
         byte[] data = JsonSerializer.SerializeToUtf8Bytes(payload);
-        await sendLock.WaitAsync(ct);
         try
         {
-            if (ws.State == WebSocketState.Open)
+            await sendLock.WaitAsync(ct);
+            try
             {
-                await ws.SendAsync(data, WebSocketMessageType.Text, true, ct);
+                if (!connectionClosed && ws.State == WebSocketState.Open)
+                {
+                    using var sendTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    sendTimeout.CancelAfter(TimeSpan.FromSeconds(5));
+                    await ws.SendAsync(data, WebSocketMessageType.Text, true, sendTimeout.Token);
+                }
+            }
+            finally
+            {
+                sendLock.Release();
             }
         }
-        finally
-        {
-            sendLock.Release();
-        }
+        catch (OperationCanceledException) { }
+        catch (ObjectDisposedException) { }
+        catch (WebSocketException) { }
     }
 
-    async Task StopStreamingAsync()
+    async Task StopStreamingCoreAsync()
     {
         if (streamCts is not null)
         {
-            await streamCts.CancelAsync();
+            try { await streamCts.CancelAsync(); } catch { }
             if (streamTask is not null)
             {
                 try { await streamTask; } catch { }
@@ -114,43 +124,82 @@ app.Map("/ws", async context =>
         }
     }
 
-    void StartStreaming(int fps, int maxWidth, long quality)
+    async Task StopStreamingAsync()
     {
-        _ = Task.Run(async () =>
+        try
         {
-            await StopStreamingAsync();
+            await streamLock.WaitAsync();
+            try
+            {
+                await StopStreamingCoreAsync();
+            }
+            finally
+            {
+                streamLock.Release();
+            }
+        }
+        catch (ObjectDisposedException) { }
+    }
+
+    async Task StartStreamingAsync(int fps, int maxWidth, long quality)
+    {
+        if (connectionClosed || ws.State != WebSocketState.Open) return;
+        await streamLock.WaitAsync();
+        try
+        {
+            await StopStreamingCoreAsync();
+            if (connectionClosed || ws.State != WebSocketState.Open) return;
+
             var cts = new CancellationTokenSource();
             streamCts = cts;
             int delayMs = Math.Clamp((int)Math.Round(1000.0 / Math.Clamp(fps, 1, 30)), 33, 1000);
 
             streamTask = Task.Run(async () =>
             {
-                while (!cts.IsCancellationRequested && ws.State == WebSocketState.Open)
+                while (!cts.IsCancellationRequested && !connectionClosed && ws.State == WebSocketState.Open)
                 {
                     var frameStart = Environment.TickCount64;
                     try
                     {
-                        byte[] jpeg = streamer.CaptureJpeg(maxWidth, quality);
-                        await sendLock.WaitAsync(cts.Token);
-                        try
+                        byte[]? jpeg = streamer.CaptureJpegSafe(maxWidth, quality);
+                        if (jpeg is not null && jpeg.Length > 0 && !cts.IsCancellationRequested && !connectionClosed && ws.State == WebSocketState.Open)
                         {
-                            if (ws.State == WebSocketState.Open)
+                            // Wait briefly for sendLock; drop frame if network is congested
+                            if (await sendLock.WaitAsync(TimeSpan.FromMilliseconds(250), cts.Token))
                             {
-                                await ws.SendAsync(jpeg, WebSocketMessageType.Binary, true, cts.Token);
+                                try
+                                {
+                                    if (!connectionClosed && ws.State == WebSocketState.Open)
+                                    {
+                                        using var sendTimeout = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
+                                        sendTimeout.CancelAfter(TimeSpan.FromSeconds(2));
+                                        await ws.SendAsync(jpeg, WebSocketMessageType.Binary, true, sendTimeout.Token);
+                                    }
+                                }
+                                finally
+                                {
+                                    sendLock.Release();
+                                }
                             }
-                        }
-                        finally
-                        {
-                            sendLock.Release();
                         }
                     }
                     catch (OperationCanceledException)
+                    {
+                        if (cts.IsCancellationRequested) break;
+                        // Single frame timed out on slow link (e.g. 4G/Tailscale), continue smoothly
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        break;
+                    }
+                    catch (WebSocketException)
                     {
                         break;
                     }
                     catch (Exception ex)
                     {
                         Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] Stream error: {ex.Message}");
+                        try { await Task.Delay(300, cts.Token); } catch (OperationCanceledException) { break; }
                     }
 
                     int elapsed = (int)(Environment.TickCount64 - frameStart);
@@ -158,7 +207,11 @@ app.Map("/ws", async context =>
                     try { await Task.Delay(wait, cts.Token); } catch (OperationCanceledException) { break; }
                 }
             }, cts.Token);
-        });
+        }
+        finally
+        {
+            streamLock.Release();
+        }
     }
 
     try
@@ -271,7 +324,7 @@ app.Map("/ws", async context =>
                     int fps = GetInt(root, "fps", 10);
                     int maxWidth = GetInt(root, "maxWidth", 1280);
                     long quality = GetInt(root, "quality", 55);
-                    StartStreaming(fps, maxWidth, quality);
+                    await StartStreamingAsync(fps, maxWidth, quality);
                     break;
 
                 case "screen_stop":
@@ -294,8 +347,10 @@ app.Map("/ws", async context =>
     }
     finally
     {
+        connectionClosed = true;
         await StopStreamingAsync();
         sendLock.Dispose();
+        streamLock.Dispose();
         Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] Client disconnected: {remoteIp}");
     }
 });

@@ -23,10 +23,29 @@ private struct ConnectView: View {
                     HStack {
                         Image(systemName: "network")
                             .foregroundStyle(.secondary)
-                        TextField("IP (ví dụ 192.168.1.10)", text: $client.host)
+                        TextField("IP (ví dụ 192.168.101.111)", text: $client.host)
                             .keyboardType(.numbersAndPunctuation)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
+                    }
+                    if !client.recentHosts.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(client.recentHosts, id: \.self) { ip in
+                                    Button(ip) {
+                                        client.host = ip
+                                    }
+                                    .font(.caption.monospaced())
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(
+                                        client.host == ip ? Color.accentColor.opacity(0.2) : Color(.tertiarySystemBackground),
+                                        in: Capsule()
+                                    )
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
                     }
                     HStack {
                         Image(systemName: "point.3.connected.trianglepath.dotted")
@@ -43,23 +62,28 @@ private struct ConnectView: View {
                 }
 
                 Section {
-                    Button {
-                        client.connect()
-                    } label: {
+                    if client.isBusyConnecting {
                         HStack {
+                            ProgressView()
+                                .padding(.trailing, 8)
+                            Text("Đang kết nối...")
                             Spacer()
-                            if client.state == .connecting || client.state == .authenticating {
-                                ProgressView()
-                                    .padding(.trailing, 8)
-                                Text("Đang kết nối...")
-                            } else {
+                            Button("Hủy", role: .destructive) {
+                                client.cancelConnecting()
+                            }
+                        }
+                    } else {
+                        Button {
+                            client.connect()
+                        } label: {
+                            HStack {
+                                Spacer()
                                 Text("Kết nối")
                                     .fontWeight(.semibold)
+                                Spacer()
                             }
-                            Spacer()
                         }
                     }
-                    .disabled(client.state == .connecting || client.state == .authenticating)
                 }
 
                 if case .failed(let message) = client.state {
@@ -82,6 +106,7 @@ private struct ConnectView: View {
 
 private struct MainControlView: View {
     @EnvironmentObject private var client: RemoteClient
+    @Environment(\.scenePhase) private var scenePhase
     @State private var selectedTab = 0
     @State private var showPowerSheet = false
     @State private var showFullscreenScreen = false
@@ -150,6 +175,11 @@ private struct MainControlView: View {
             }
         }
         .animation(.easeInOut(duration: 0.18), value: showFullscreenScreen)
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active && showFullscreenScreen && client.isConnected {
+                client.startScreenStream(fps: 15, maxWidth: 1600, quality: 65)
+            }
+        }
     }
 }
 
