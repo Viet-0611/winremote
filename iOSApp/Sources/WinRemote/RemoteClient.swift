@@ -38,6 +38,7 @@ final class RemoteClient: ObservableObject {
     private var lastActivityTime: ContinuousClock.Instant = .now
     private var isDecodingFrame = false
     private var pendingFrameData: Data?
+    private var h264Decoder: H264Decoder?
 
     var isLikelyRemoteNetwork: Bool {
         let h = host.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -136,6 +137,7 @@ final class RemoteClient: ObservableObject {
         webSocketTask = nil
         isDecodingFrame = false
         pendingFrameData = nil
+        h264Decoder?.reset()
         latestFrame = nil
         if resetState {
             state = .disconnected
@@ -196,8 +198,13 @@ final class RemoteClient: ObservableObject {
                     case .string(let text):
                         await self.handleTextMessage(text, generation: generation)
                     case .data(let data):
-                        // Always keep only the newest frame to minimize latency (zero backlog)
-                        self.enqueueLatestFrame(data, generation: generation)
+                        if data.first == 0x02, data.count > 1 {
+                            // Hardware H.264 Annex-B chunk via VideoToolbox
+                            self.feedH264(data.subdata(in: 1..<data.count), generation: generation)
+                        } else {
+                            // JPEG fallback: keep only the newest frame to minimize latency
+                            self.enqueueLatestFrame(data, generation: generation)
+                        }
                     @unknown default:
                         break
                     }
@@ -213,6 +220,18 @@ final class RemoteClient: ObservableObject {
                 }
             }
         }
+    }
+
+    private func feedH264(_ annexBData: Data, generation: Int) {
+        if h264Decoder == nil {
+            h264Decoder = H264Decoder { [weak self] image in
+                Task { @MainActor [weak self] in
+                    guard let self, self.connectionGeneration == generation else { return }
+                    self.latestFrame = image
+                }
+            }
+        }
+        h264Decoder?.feed(annexBData)
     }
 
     private func enqueueLatestFrame(_ data: Data, generation: Int) {
@@ -299,16 +318,26 @@ final class RemoteClient: ObservableObject {
         sendJSON(payload)
     }
 
-    func startScreenStream(fps: Int = 10, maxWidth: Int = 1280, quality: Int = 55) {
+    func startScreenStream(
+        fps: Int = 30,
+        maxWidth: Int = 1280,
+        quality: Int = 70,
+        codec: String = "h264",
+        bitrateKbps: Int = 1200
+    ) {
+        h264Decoder?.reset()
         sendJSON([
             "type": "screen_start",
             "fps": fps,
             "maxWidth": maxWidth,
-            "quality": quality
+            "quality": quality,
+            "codec": codec,
+            "bitrate": bitrateKbps
         ])
     }
 
     func stopScreenStream() {
+        h264Decoder?.reset()
         sendJSON(["type": "screen_stop"])
     }
 

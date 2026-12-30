@@ -167,7 +167,7 @@ app.Map("/ws", async context =>
         catch (ObjectDisposedException) { }
     }
 
-    async Task StartStreamingAsync(int fps, int maxWidth, long quality)
+    async Task StartStreamingAsync(int fps, int maxWidth, long quality, string codec, int bitrateKbps)
     {
         if (connectionClosed || ws.State != WebSocketState.Open) return;
         await streamLock.WaitAsync();
@@ -178,13 +178,56 @@ app.Map("/ws", async context =>
 
             var cts = new CancellationTokenSource();
             streamCts = cts;
-            streamer.ResetChangeDetection();
-            // Allow up to 60 FPS (16ms interval) for smoother motion & lower latency
-            int delayMs = Math.Clamp((int)Math.Round(1000.0 / Math.Clamp(fps, 1, 60)), 16, 1000);
-            bool firstFrame = true;
+
+            string? ffmpegPath = string.Equals(codec, "h264", StringComparison.OrdinalIgnoreCase)
+                ? H264Streamer.FindFfmpegPath()
+                : null;
 
             streamTask = Task.Run(async () =>
             {
+                if (ffmpegPath is not null)
+                {
+                    await SendJsonAsync(new { type = "stream_info", codec = "h264", fps, maxWidth, bitrateKbps }, cts.Token);
+                    bool ok = await H264Streamer.RunAsync(
+                        ffmpegPath,
+                        fps,
+                        maxWidth,
+                        bitrateKbps,
+                        async (packet, token) =>
+                        {
+                            if (connectionClosed || ws.State != WebSocketState.Open) return;
+                            if (await sendLock.WaitAsync(TimeSpan.FromMilliseconds(250), token))
+                            {
+                                try
+                                {
+                                    if (!connectionClosed && ws.State == WebSocketState.Open)
+                                    {
+                                        using var sendTimeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+                                        sendTimeout.CancelAfter(TimeSpan.FromSeconds(1));
+                                        await ws.SendAsync(packet, WebSocketMessageType.Binary, true, sendTimeout.Token);
+                                    }
+                                }
+                                finally
+                                {
+                                    sendLock.Release();
+                                }
+                            }
+                        },
+                        cts.Token);
+
+                    if (ok || cts.IsCancellationRequested || connectionClosed || ws.State != WebSocketState.Open)
+                    {
+                        return;
+                    }
+                    Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] H.264 unavailable, falling back to JPEG.");
+                }
+
+                streamer.ResetChangeDetection();
+                await SendJsonAsync(new { type = "stream_info", codec = "jpeg", fps, maxWidth }, cts.Token);
+                // Allow up to 60 FPS (16ms interval) for smoother motion & lower latency
+                int delayMs = Math.Clamp((int)Math.Round(1000.0 / Math.Clamp(fps, 1, 60)), 16, 1000);
+                bool firstFrame = true;
+
                 while (!cts.IsCancellationRequested && !connectionClosed && ws.State == WebSocketState.Open)
                 {
                     var frameStart = Environment.TickCount64;
@@ -217,7 +260,6 @@ app.Map("/ws", async context =>
                     catch (OperationCanceledException)
                     {
                         if (cts.IsCancellationRequested) break;
-                        // Single frame timed out on slow link (e.g. 5G/Tailscale), continue smoothly
                     }
                     catch (ObjectDisposedException)
                     {
@@ -237,7 +279,6 @@ app.Map("/ws", async context =>
                     int wait = Math.Max(5, delayMs - elapsed);
                     try
                     {
-                        // Wake up immediately when user clicks/scrolls/types for lower perceived delay
                         await frameSignal.WaitAsync(wait, cts.Token);
                     }
                     catch (OperationCanceledException) { break; }
@@ -364,10 +405,12 @@ app.Map("/ws", async context =>
                     break;
 
                 case "screen_start":
-                    int fps = GetInt(root, "fps", 10);
+                    int fps = GetInt(root, "fps", 30);
                     int maxWidth = GetInt(root, "maxWidth", 1280);
-                    long quality = GetInt(root, "quality", 55);
-                    await StartStreamingAsync(fps, maxWidth, quality);
+                    long quality = GetInt(root, "quality", 70);
+                    string codec = GetString(root, "codec", "jpeg");
+                    int bitrate = GetInt(root, "bitrate", maxWidth >= 1600 ? 3500 : 1200);
+                    await StartStreamingAsync(fps, maxWidth, quality, codec, bitrate);
                     break;
 
                 case "screen_stop":
