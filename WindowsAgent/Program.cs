@@ -61,8 +61,25 @@ app.MapGet("/", () => Results.Ok(new
     service = "WinRemote",
     port,
     websocket = "/ws",
+    simulator = "/sim",
     screen = Screen.PrimaryScreen?.Bounds is { } b ? new { width = b.Width, height = b.Height } : null
 }));
+
+IResult ServeSimulator()
+{
+    string[] candidates =
+    [
+        Path.Combine(app.Environment.ContentRootPath, "wwwroot", "simulator.html"),
+        Path.Combine(AppContext.BaseDirectory, "wwwroot", "simulator.html")
+    ];
+    string? path = candidates.FirstOrDefault(File.Exists);
+    return path is null
+        ? Results.NotFound("simulator.html not found")
+        : Results.Content(File.ReadAllText(path), "text/html; charset=utf-8");
+}
+
+app.MapGet("/sim", ServeSimulator);
+app.MapGet("/simulator", ServeSimulator);
 
 app.Map("/ws", async context =>
 {

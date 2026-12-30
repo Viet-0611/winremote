@@ -1,0 +1,846 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WinRemote — iPhone Simulator</title>
+  <style>
+    :root {
+      --bg: #0f1115;
+      --surface: #1c1c1e;
+      --surface2: #2c2c2e;
+      --text: #f5f5f7;
+      --muted: #8e8e93;
+      --accent: #0a84ff;
+      --danger: #ff453a;
+      --ok: #30d158;
+    }
+    * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: radial-gradient(circle at top, #1b2230, var(--bg) 60%);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      gap: 12px;
+    }
+    .sim-bar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      background: rgba(28,28,30,.85);
+      border: 1px solid rgba(255,255,255,.1);
+      padding: 8px 14px;
+      border-radius: 999px;
+      backdrop-filter: blur(12px);
+      font-size: 13px;
+    }
+    .sim-bar button {
+      background: var(--surface2);
+      color: var(--text);
+      border: 1px solid rgba(255,255,255,.12);
+      border-radius: 999px;
+      padding: 5px 12px;
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .sim-bar button:hover { background: #3a3a3c; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); display: inline-block; }
+    .dot.ok { background: var(--ok); }
+    .dot.err { background: var(--danger); }
+
+    /* iPhone Frame */
+    .iphone {
+      position: relative;
+      width: 390px;
+      height: 800px;
+      background: #000;
+      border-radius: 48px;
+      border: 10px solid #2b2d31;
+      box-shadow: 0 30px 80px rgba(0,0,0,.65), inset 0 0 0 1px rgba(255,255,255,.12);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      transition: width .22s ease, height .22s ease, border-radius .22s ease;
+    }
+    .iphone.landscape {
+      width: 860px;
+      height: 410px;
+      max-width: calc(100vw - 32px);
+      border-radius: 38px;
+    }
+    .island {
+      position: absolute;
+      top: 10px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 112px;
+      height: 28px;
+      background: #000;
+      border-radius: 999px;
+      z-index: 40;
+      pointer-events: none;
+      border: 1px solid rgba(255,255,255,.06);
+    }
+    .iphone.landscape .island { display: none; }
+    .home-ind {
+      position: absolute;
+      bottom: 7px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 128px;
+      height: 4px;
+      background: rgba(255,255,255,.55);
+      border-radius: 999px;
+      z-index: 40;
+      pointer-events: none;
+    }
+
+    /* Views */
+    .view { display: none; flex: 1; flex-direction: column; min-height: 0; }
+    .view.active { display: flex; }
+
+    /* Connect View */
+    #connectView { padding: 54px 18px 24px; gap: 14px; background: #000; }
+    #connectView h1 { font-size: 32px; margin: 4px 0 8px; }
+    .group { background: var(--surface); border-radius: 14px; overflow: hidden; }
+    .group label { display: block; font-size: 11px; color: var(--muted); text-transform: uppercase; margin: 0 0 6px 8px; }
+    .field {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 12px 14px;
+      border-bottom: 1px solid rgba(255,255,255,.08);
+    }
+    .field:last-child { border-bottom: none; }
+    .field input {
+      flex: 1;
+      background: transparent;
+      border: none;
+      outline: none;
+      color: var(--text);
+      font-size: 15px;
+      user-select: text;
+      -webkit-user-select: text;
+    }
+    .chips { display: flex; gap: 6px; padding: 8px 12px; flex-wrap: wrap; border-bottom: 1px solid rgba(255,255,255,.08); }
+    .chip {
+      background: var(--surface2);
+      color: var(--text);
+      border: none;
+      border-radius: 999px;
+      padding: 5px 10px;
+      font-size: 11px;
+      font-family: Consolas, monospace;
+      cursor: pointer;
+    }
+    .chip.selected { background: rgba(10,132,255,.28); color: #7cc0ff; }
+    .primary-btn {
+      width: 100%;
+      background: var(--surface);
+      color: var(--accent);
+      border: none;
+      border-radius: 14px;
+      padding: 14px;
+      font-size: 16px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .primary-btn:hover { background: var(--surface2); }
+    .error-box {
+      display: none;
+      background: rgba(255,69,58,.14);
+      color: #ff6961;
+      padding: 12px 14px;
+      border-radius: 14px;
+      font-size: 13px;
+      line-height: 1.4;
+    }
+    .hint-box { background: var(--surface); color: var(--muted); padding: 12px 14px; border-radius: 14px; font-size: 12px; line-height: 1.5; }
+
+    /* Main View */
+    .navbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 44px 16px 10px;
+      border-bottom: 1px solid rgba(255,255,255,.08);
+      font-weight: 600;
+    }
+    .iphone.landscape .navbar { padding-top: 12px; }
+    .nav-btn { background: none; border: none; font-size: 15px; cursor: pointer; padding: 4px 6px; }
+    .tab-content { flex: 1; display: none; flex-direction: column; min-height: 0; overflow-y: auto; }
+    .tab-content.active { display: flex; }
+    .tabbar {
+      display: flex;
+      border-top: 1px solid rgba(255,255,255,.1);
+      background: #111;
+      padding: 8px 6px 20px;
+    }
+    .iphone.landscape .tabbar { padding-bottom: 10px; }
+    .tabbar button {
+      flex: 1;
+      background: none;
+      border: none;
+      color: var(--muted);
+      font-size: 11px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 3px;
+      cursor: pointer;
+    }
+    .tabbar button.active { color: var(--accent); }
+
+    /* Trackpad */
+    #trackpadTab { padding: 12px; gap: 10px; }
+    .shortcut-row { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; }
+    .shortcut-row button {
+      flex-shrink: 0;
+      background: var(--surface);
+      color: var(--text);
+      border: none;
+      border-radius: 999px;
+      padding: 7px 12px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .pad-area { flex: 1; display: flex; gap: 8px; min-height: 220px; }
+    .touchpad {
+      flex: 1;
+      background: var(--surface);
+      border: 2px solid rgba(255,255,255,.12);
+      border-radius: 20px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--muted);
+      font-size: 12px;
+      cursor: crosshair;
+      touch-action: none;
+    }
+    .touchpad.drag-on { border-color: var(--accent); }
+    .scroll-strip { display: flex; flex-direction: column; justify-content: space-between; width: 42px; }
+    .scroll-strip button { height: 42px; border: none; border-radius: 12px; background: var(--surface2); color: var(--text); cursor: pointer; }
+    .mouse-btns { display: flex; gap: 8px; }
+    .mouse-btns button {
+      flex: 1;
+      height: 48px;
+      border: none;
+      border-radius: 14px;
+      background: var(--surface);
+      color: var(--text);
+      font-size: 14px;
+      cursor: pointer;
+    }
+    .mouse-btns button.lock { flex: 0 0 54px; }
+    .mouse-btns button.active { background: rgba(10,132,255,.3); color: #7cc0ff; }
+
+    /* Keyboard */
+    #keyboardTab { padding: 14px; gap: 12px; }
+    .kb-row { display: flex; gap: 8px; }
+    .kb-row input {
+      flex: 1;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid rgba(255,255,255,.16);
+      background: var(--surface);
+      color: var(--text);
+      outline: none;
+      user-select: text;
+      -webkit-user-select: text;
+    }
+    .kb-row button {
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      border-radius: 10px;
+      padding: 0 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .kb-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+    .kb-grid button {
+      background: var(--surface);
+      color: var(--text);
+      border: none;
+      border-radius: 10px;
+      padding: 10px 4px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .kb-grid button.mod-on { background: var(--accent); }
+
+    /* Fullscreen Screen Overlay */
+    #screenOverlay {
+      display: none;
+      position: absolute;
+      inset: 0;
+      background: #000;
+      z-index: 30;
+      overflow: hidden;
+      touch-action: none;
+    }
+    #screenOverlay.active { display: block; }
+    #pcFrame {
+      position: absolute;
+      display: block;
+      transform-origin: center center;
+      pointer-events: none;
+    }
+    #screenPlaceholder {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--muted);
+      font-size: 13px;
+      pointer-events: none;
+    }
+    .fab-wrap {
+      position: absolute;
+      top: 12px;
+      right: 12px;
+      z-index: 35;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .fab-pill {
+      display: none;
+      gap: 5px;
+      padding: 5px 8px;
+      border-radius: 999px;
+      background: rgba(28,28,30,.78);
+      backdrop-filter: blur(12px);
+      border: 1px solid rgba(255,255,255,.14);
+    }
+    .fab-pill.open { display: flex; }
+    .fab-pill button {
+      width: 30px;
+      height: 30px;
+      border-radius: 50%;
+      border: none;
+      background: rgba(255,255,255,.12);
+      color: #fff;
+      cursor: pointer;
+      font-size: 13px;
+    }
+    .fab-pill button.active { background: var(--accent); }
+    .fab-pill button.close { color: #ff6961; }
+    .fab-toggle {
+      width: 32px;
+      height: 32px;
+      border-radius: 50%;
+      border: none;
+      background: rgba(255,255,255,.22);
+      color: #fff;
+      cursor: pointer;
+      font-weight: 700;
+    }
+    .portrait-hint {
+      position: absolute;
+      bottom: 20px;
+      left: 0;
+      right: 0;
+      text-align: center;
+      font-size: 11px;
+      color: rgba(255,255,255,.45);
+      pointer-events: none;
+    }
+    .iphone.landscape .portrait-hint { display: none; }
+    .ripple {
+      position: absolute;
+      width: 30px;
+      height: 30px;
+      margin: -15px 0 0 -15px;
+      border-radius: 50%;
+      border: 2px solid rgba(255,255,255,.8);
+      pointer-events: none;
+      animation: rip .28s ease-out forwards;
+    }
+    @keyframes rip {
+      from { transform: scale(.4); opacity: 1; }
+      to { transform: scale(1.4); opacity: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="sim-bar">
+    <span class="dot" id="statusDot"></span>
+    <span id="statusText">Chưa kết nối</span>
+    <button onclick="toggleOrientation()">Xoay ngang / dọc</button>
+    <button onclick="openScreen()" id="btnQuickScreen" style="display:none;">Mở Màn hình</button>
+  </div>
+
+  <div class="iphone" id="phone">
+    <div class="island"></div>
+
+    <!-- Connect View -->
+    <div class="view active" id="connectView">
+      <h1>WinRemote</h1>
+      <div>
+        <label>Kết nối Windows PC</label>
+        <div class="group">
+          <div class="field"><span>🌐</span><input id="ipInput" placeholder="IP máy Windows" /></div>
+          <div class="chips" id="ipChips"></div>
+          <div class="field"><span>🔗</span><input id="portInput" value="8765" placeholder="Cổng" /></div>
+          <div class="field"><span>🔑</span><input id="pinInput" placeholder="Mã PIN 6 số" /></div>
+        </div>
+      </div>
+      <button class="primary-btn" id="connectBtn" onclick="connect()">Kết nối</button>
+      <div class="error-box" id="errorBox"></div>
+      <div class="hint-box">
+        Giả lập WinRemote chạy ngay trên trình duyệt để test nhanh chuột, màn hình cảm ứng, bàn phím & PIN mà không cần cắm iPhone.
+      </div>
+    </div>
+
+    <!-- Main Control View -->
+    <div class="view" id="mainView">
+      <div class="navbar">
+        <button class="nav-btn" style="color:var(--danger);" onclick="disconnect()">Ngắt</button>
+        <span id="machineName">PC</span>
+        <button class="nav-btn" style="color:var(--accent);" onclick="lockPC()">⏻</button>
+      </div>
+
+      <div class="tab-content active" id="trackpadTab">
+        <div class="shortcut-row">
+          <button onclick="sendKey('win')">Win</button>
+          <button onclick="sendKey('esc')">Esc</button>
+          <button onclick="sendKey('tab')">Tab</button>
+          <button onclick="sendKey('tab',['alt'])">Alt+Tab</button>
+          <button onclick="sendKey('c',['ctrl'])">Ctrl+C</button>
+          <button onclick="sendKey('v',['ctrl'])">Ctrl+V</button>
+          <button onclick="sendKey('z',['ctrl'])">Ctrl+Z</button>
+          <button onclick="sendKey('voldown')">Vol -</button>
+          <button onclick="sendKey('volup')">Vol +</button>
+          <button onclick="sendKey('mute')">Mute</button>
+        </div>
+        <div class="pad-area">
+          <div class="touchpad" id="touchpad">Di chuột: trượt • Chạm: Click trái • Chuột phải: Right click</div>
+          <div class="scroll-strip">
+            <button onclick="sendScroll(0,180)">▲</button>
+            <button onclick="sendScroll(0,-180)">▼</button>
+          </div>
+        </div>
+        <div class="mouse-btns">
+          <button onclick="sendClick('left','click')">Click Trái</button>
+          <button class="lock" id="btnPadDrag" onclick="togglePadDrag()">✋</button>
+          <button onclick="sendClick('right','click')">Click Phải</button>
+        </div>
+      </div>
+
+      <div class="tab-content" id="keyboardTab">
+        <div style="font-weight:600;">Nhập văn bản (hỗ trợ tiếng Việt)</div>
+        <div class="kb-row">
+          <input id="textInput" placeholder="Gõ nội dung gửi sang PC..." onkeydown="if(event.key==='Enter')sendText()" />
+          <button onclick="sendText()">Gửi</button>
+        </div>
+        <div style="font-weight:600;">Modifier</div>
+        <div class="kb-grid" id="modRow">
+          <button onclick="toggleMod(this,'ctrl')">CTRL</button>
+          <button onclick="toggleMod(this,'alt')">ALT</button>
+          <button onclick="toggleMod(this,'shift')">SHIFT</button>
+          <button onclick="toggleMod(this,'win')">WIN</button>
+        </div>
+        <div style="font-weight:600;">Phím đặc biệt</div>
+        <div class="kb-grid">
+          <button onclick="sendKey('esc')">Esc</button>
+          <button onclick="sendKey('tab')">Tab</button>
+          <button onclick="sendKey('enter')">Enter</button>
+          <button onclick="sendKey('backspace')">Bksp</button>
+          <button onclick="sendKey('delete')">Del</button>
+          <button onclick="sendKey('space')">Space</button>
+          <button onclick="sendKey('home')">Home</button>
+          <button onclick="sendKey('end')">End</button>
+          <button onclick="sendKey('left')">←</button>
+          <button onclick="sendKey('up')">↑</button>
+          <button onclick="sendKey('down')">↓</button>
+          <button onclick="sendKey('right')">→</button>
+        </div>
+      </div>
+
+      <div class="tabbar">
+        <button class="active" id="tabBtn0" onclick="switchTab(0)"><span>🖱</span>Trackpad</button>
+        <button id="tabBtn1" onclick="openScreen()"><span>🖥</span>Màn hình</button>
+        <button id="tabBtn2" onclick="switchTab(2)"><span>⌨</span>Bàn phím</button>
+      </div>
+    </div>
+
+    <!-- Fullscreen Screen Overlay -->
+    <div id="screenOverlay">
+      <img id="pcFrame" alt="" />
+      <div id="screenPlaceholder">Đang tải màn hình PC...</div>
+      <div class="fab-wrap">
+        <div class="fab-pill" id="fabPill">
+          <button class="close" title="Thoát" onclick="closeScreen()">✕</button>
+          <button title="Xoay ngang/dọc" onclick="toggleOrientation()">⟳</button>
+          <button id="btnDragLock" title="Chế độ kéo thả" onclick="toggleDragLock()">✋</button>
+          <button id="btnFill" title="Fit / Fill" onclick="toggleFill()">⤢</button>
+          <button title="Click phải" onclick="sendClick('right','click')">⋮</button>
+          <button title="Reset zoom" onclick="resetZoom()">↺</button>
+        </div>
+        <button class="fab-toggle" onclick="document.getElementById('fabPill').classList.toggle('open')">•••</button>
+      </div>
+      <div class="portrait-hint">Chạm: Click • Kéo: Cuộn • Đúp: Double • Con lăn: Zoom</div>
+    </div>
+
+    <div class="home-ind"></div>
+  </div>
+
+  <script>
+    const phone = document.getElementById('phone');
+    const ipInput = document.getElementById('ipInput');
+    const portInput = document.getElementById('portInput');
+    const pinInput = document.getElementById('pinInput');
+    const connectBtn = document.getElementById('connectBtn');
+    const errorBox = document.getElementById('errorBox');
+    const statusDot = document.getElementById('statusDot');
+    const statusText = document.getElementById('statusText');
+    const screenOverlay = document.getElementById('screenOverlay');
+    const pcFrame = document.getElementById('pcFrame');
+    const screenPlaceholder = document.getElementById('screenPlaceholder');
+
+    let ws = null;
+    let connected = false;
+    let connectTimer = null;
+    let pingTimer = null;
+    let activeMods = new Set();
+    let padDrag = false;
+    let screenDragLock = false;
+    let fillScreen = false;
+    let zoom = 1, panX = 0, panY = 0;
+    let lastImgUrl = null;
+    let imgW = 1920, imgH = 1080;
+
+    // Default IP chips
+    const hosts = [location.hostname || '127.0.0.1', '127.0.0.1', '192.168.101.111', '100.90.190.92']
+      .filter((v, i, a) => v && a.indexOf(v) === i);
+    ipInput.value = localStorage.getItem('sim.ip') || hosts[0];
+    portInput.value = localStorage.getItem('sim.port') || (location.port || '8765');
+    pinInput.value = localStorage.getItem('sim.pin') || '989489';
+
+    const ipChips = document.getElementById('ipChips');
+    hosts.forEach(ip => {
+      const b = document.createElement('button');
+      b.className = 'chip' + (ipInput.value === ip ? ' selected' : '');
+      b.textContent = ip;
+      b.onclick = () => {
+        ipInput.value = ip;
+        [...ipChips.children].forEach(c => c.classList.toggle('selected', c.textContent === ip));
+      };
+      ipChips.appendChild(b);
+    });
+
+    function setStatus(cls, text) {
+      statusDot.className = 'dot ' + cls;
+      statusText.textContent = text;
+    }
+
+    function showError(msg) {
+      errorBox.style.display = 'block';
+      errorBox.textContent = msg;
+    }
+
+    function connect() {
+      if (ws) { disconnect(); return; }
+      errorBox.style.display = 'none';
+      const ip = ipInput.value.trim();
+      const port = portInput.value.trim();
+      const pin = pinInput.value.trim();
+      localStorage.setItem('sim.ip', ip);
+      localStorage.setItem('sim.port', port);
+      localStorage.setItem('sim.pin', pin);
+
+      connectBtn.textContent = 'Đang kết nối... (Bấm để Hủy)';
+      setStatus('', 'Đang kết nối...');
+
+      const socket = new WebSocket(`ws://${ip}:${port}/ws`);
+      socket.binaryType = 'blob';
+      ws = socket;
+
+      clearTimeout(connectTimer);
+      connectTimer = setTimeout(() => {
+        if (!connected && ws === socket) {
+          socket.close();
+          ws = null;
+          connectBtn.textContent = 'Kết nối';
+          setStatus('err', 'Timeout');
+          showError('Hết thời gian chờ (6s). Kiểm tra WindowsAgent đang chạy chưa.');
+        }
+      }, 6000);
+
+      socket.onopen = () => {
+        socket.send(JSON.stringify({ type: 'auth', pin }));
+      };
+
+      socket.onmessage = (ev) => {
+        if (typeof ev.data === 'string') {
+          const msg = JSON.parse(ev.data);
+          if (msg.type === 'auth_ok') {
+            clearTimeout(connectTimer);
+            connected = true;
+            document.getElementById('machineName').textContent = msg.machine || 'PC';
+            document.getElementById('connectView').classList.remove('active');
+            document.getElementById('mainView').classList.add('active');
+            document.getElementById('btnQuickScreen').style.display = 'inline-block';
+            setStatus('ok', `Đã kết nối: ${msg.machine || ip}`);
+            clearInterval(pingTimer);
+            pingTimer = setInterval(() => send({ type: 'ping' }), 8000);
+          } else if (msg.type === 'auth_error') {
+            disconnect();
+            showError(msg.message || 'Sai mã PIN');
+          }
+        } else {
+          const url = URL.createObjectURL(ev.data);
+          pcFrame.onload = () => {
+            imgW = pcFrame.naturalWidth || imgW;
+            imgH = pcFrame.naturalHeight || imgH;
+            screenPlaceholder.style.display = 'none';
+            layoutFrame();
+          };
+          pcFrame.src = url;
+          if (lastImgUrl) URL.revokeObjectURL(lastImgUrl);
+          lastImgUrl = url;
+        }
+      };
+
+      socket.onerror = () => {
+        if (ws === socket) {
+          disconnect();
+          setStatus('err', 'Lỗi kết nối');
+          showError('Không kết nối được tới WindowsAgent.');
+        }
+      };
+
+      socket.onclose = () => {
+        if (ws === socket) {
+          disconnect();
+        }
+      };
+    }
+
+    function disconnect() {
+      clearTimeout(connectTimer);
+      clearInterval(pingTimer);
+      if (ws) {
+        const old = ws;
+        ws = null;
+        try { old.close(); } catch {}
+      }
+      connected = false;
+      screenOverlay.classList.remove('active');
+      document.getElementById('mainView').classList.remove('active');
+      document.getElementById('connectView').classList.add('active');
+      document.getElementById('btnQuickScreen').style.display = 'none';
+      connectBtn.textContent = 'Kết nối';
+      setStatus('', 'Đã ngắt');
+    }
+
+    function send(obj) {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify(obj));
+      }
+    }
+
+    function sendClick(button, action) { send({ type: 'mouse_click', button, action }); }
+    function sendScroll(dx, dy) { send({ type: 'mouse_scroll', dx, dy }); }
+    function sendKey(key, mods = null) {
+      const m = mods || [...activeMods];
+      send({ type: 'key', key, mods: m });
+    }
+    function sendText() {
+      const inp = document.getElementById('textInput');
+      if (!inp.value) return;
+      send({ type: 'text', text: inp.value });
+      inp.value = '';
+    }
+    function toggleMod(btn, mod) {
+      if (activeMods.has(mod)) { activeMods.delete(mod); btn.classList.remove('mod-on'); }
+      else { activeMods.add(mod); btn.classList.add('mod-on'); }
+    }
+    function lockPC() {
+      if (confirm('Khóa màn hình PC (Lock)?')) send({ type: 'system', action: 'lock' });
+    }
+
+    function switchTab(idx) {
+      document.getElementById('trackpadTab').classList.toggle('active', idx === 0);
+      document.getElementById('keyboardTab').classList.toggle('active', idx === 2);
+      document.getElementById('tabBtn0').classList.toggle('active', idx === 0);
+      document.getElementById('tabBtn2').classList.toggle('active', idx === 2);
+    }
+
+    function openScreen() {
+      if (!connected) return;
+      screenOverlay.classList.add('active');
+      send({ type: 'screen_start', fps: 15, maxWidth: 1600, quality: 65 });
+      layoutFrame();
+    }
+    function closeScreen() {
+      screenOverlay.classList.remove('active');
+      send({ type: 'screen_stop' });
+      document.getElementById('fabPill').classList.remove('open');
+    }
+
+    function toggleOrientation() {
+      phone.classList.toggle('landscape');
+      setTimeout(layoutFrame, 240);
+    }
+
+    function togglePadDrag() {
+      padDrag = !padDrag;
+      document.getElementById('btnPadDrag').classList.toggle('active', padDrag);
+      document.getElementById('touchpad').classList.toggle('drag-on', padDrag);
+      sendClick('left', padDrag ? 'down' : 'up');
+    }
+
+    function toggleDragLock() {
+      screenDragLock = !screenDragLock;
+      document.getElementById('btnDragLock').classList.toggle('active', screenDragLock);
+    }
+    function toggleFill() {
+      fillScreen = !fillScreen;
+      document.getElementById('btnFill').classList.toggle('active', fillScreen);
+      resetZoom();
+    }
+    function resetZoom() { zoom = 1; panX = 0; panY = 0; layoutFrame(); }
+
+    function layoutFrame() {
+      const cw = screenOverlay.clientWidth || 1;
+      const ch = screenOverlay.clientHeight || 1;
+      const aspect = imgW / Math.max(1, imgH);
+      let bw, bh;
+      if (fillScreen) {
+        if (cw / ch > aspect) { bw = cw; bh = cw / aspect; }
+        else { bh = ch; bw = ch * aspect; }
+      } else {
+        if (cw / ch > aspect) { bh = ch; bw = ch * aspect; }
+        else { bw = cw; bh = cw / aspect; }
+      }
+      const sw = bw * zoom, sh = bh * zoom;
+      const maxX = Math.max(0, (sw - cw) / 2);
+      const maxY = Math.max(0, (sh - ch) / 2);
+      panX = Math.min(Math.max(panX, -maxX), maxX);
+      panY = Math.min(Math.max(panY, -maxY), maxY);
+
+      pcFrame.style.width = sw + 'px';
+      pcFrame.style.height = sh + 'px';
+      pcFrame.style.left = ((cw - sw) / 2 + panX) + 'px';
+      pcFrame.style.top = ((ch - sh) / 2 + panY) + 'px';
+    }
+
+    function normPoint(clientX, clientY) {
+      const r = pcFrame.getBoundingClientRect();
+      const nx = Math.min(Math.max((clientX - r.left) / Math.max(1, r.width), 0), 1);
+      const ny = Math.min(Math.max((clientY - r.top) / Math.max(1, r.height), 0), 1);
+      return [nx, ny];
+    }
+
+    function showRipple(clientX, clientY) {
+      const sr = screenOverlay.getBoundingClientRect();
+      const el = document.createElement('div');
+      el.className = 'ripple';
+      el.style.left = (clientX - sr.left) + 'px';
+      el.style.top = (clientY - sr.top) + 'px';
+      screenOverlay.appendChild(el);
+      setTimeout(() => el.remove(), 300);
+    }
+
+    // Trackpad events
+    let padDown = false, padLX = 0, padLY = 0, padDist = 0;
+    const pad = document.getElementById('touchpad');
+    pad.addEventListener('pointerdown', e => {
+      padDown = true; padLX = e.clientX; padLY = e.clientY; padDist = 0;
+      pad.setPointerCapture(e.pointerId);
+    });
+    pad.addEventListener('pointermove', e => {
+      if (!padDown) return;
+      const dx = (e.clientX - padLX) * 1.6;
+      const dy = (e.clientY - padLY) * 1.6;
+      padLX = e.clientX; padLY = e.clientY;
+      padDist += Math.hypot(dx, dy);
+      send({ type: 'mouse_move', dx: Math.round(dx), dy: Math.round(dy) });
+    });
+    pad.addEventListener('pointerup', e => {
+      if (!padDown) return;
+      padDown = false;
+      if (padDist < 6) sendClick(e.button === 2 ? 'right' : 'left', 'click');
+    });
+    pad.addEventListener('contextmenu', e => { e.preventDefault(); sendClick('right', 'click'); });
+
+    // Fullscreen touch / mouse events
+    let sDown = false, sStartX = 0, sStartY = 0, sLX = 0, sLY = 0, sMoved = false, sDraggingPC = false;
+    screenOverlay.addEventListener('pointerdown', e => {
+      if (e.target.closest('.fab-wrap')) return;
+      sDown = true; sStartX = sLX = e.clientX; sStartY = sLY = e.clientY;
+      sMoved = false; sDraggingPC = false;
+      screenOverlay.setPointerCapture(e.pointerId);
+    });
+    screenOverlay.addEventListener('pointermove', e => {
+      if (!sDown) return;
+      const total = Math.hypot(e.clientX - sStartX, e.clientY - sStartY);
+      if (!sMoved && total > 6) {
+        sMoved = true;
+        const [sx, sy] = normPoint(sStartX, sStartY);
+        send({ type: 'mouse_abs', x: sx, y: sy });
+        if (screenDragLock) {
+          sendClick('left', 'down');
+          sDraggingPC = true;
+        }
+      }
+      if (sDraggingPC) {
+        const [nx, ny] = normPoint(e.clientX, e.clientY);
+        send({ type: 'mouse_abs', x: nx, y: ny });
+      } else if (sMoved) {
+        const dx = e.clientX - sLX;
+        const dy = e.clientY - sLY;
+        sendScroll(Math.round(-dx * 3), Math.round(dy * 4));
+      }
+      sLX = e.clientX; sLY = e.clientY;
+    });
+    screenOverlay.addEventListener('pointerup', e => {
+      if (!sDown) return;
+      sDown = false;
+      if (sDraggingPC) {
+        sendClick('left', 'up');
+      } else if (!sMoved) {
+        const [nx, ny] = normPoint(e.clientX, e.clientY);
+        send({ type: 'mouse_abs', x: nx, y: ny });
+        sendClick(e.button === 2 ? 'right' : 'left', 'click');
+        showRipple(e.clientX, e.clientY);
+      }
+    });
+    screenOverlay.addEventListener('dblclick', e => {
+      if (e.target.closest('.fab-wrap')) return;
+      const [nx, ny] = normPoint(e.clientX, e.clientY);
+      send({ type: 'mouse_abs', x: nx, y: ny });
+      sendClick('left', 'double');
+    });
+    screenOverlay.addEventListener('contextmenu', e => {
+      if (e.target.closest('.fab-wrap')) return;
+      e.preventDefault();
+      const [nx, ny] = normPoint(e.clientX, e.clientY);
+      send({ type: 'mouse_abs', x: nx, y: ny });
+      sendClick('right', 'click');
+    });
+    screenOverlay.addEventListener('wheel', e => {
+      if (e.ctrlKey) {
+        e.preventDefault();
+        zoom = Math.min(Math.max(zoom * (e.deltaY < 0 ? 1.15 : 0.87), 1), 4);
+        layoutFrame();
+      } else {
+        sendScroll(Math.round(-e.deltaX), Math.round(-e.deltaY * 1.5));
+      }
+    }, { passive: false });
+
+    window.addEventListener('resize', layoutFrame);
+  </script>
+</body>
+</html>
