@@ -36,6 +36,13 @@ final class RemoteClient: ObservableObject {
     private var pingTask: Task<Void, Never>?
     private var connectionGeneration: Int = 0
     private var lastActivityTime: ContinuousClock.Instant = .now
+    private var isDecodingFrame = false
+    private var pendingFrameData: Data?
+
+    var isLikelyRemoteNetwork: Bool {
+        let h = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        return h.hasPrefix("100.")
+    }
 
     var isConnected: Bool {
         if case .connected = state { return true }
@@ -127,6 +134,8 @@ final class RemoteClient: ObservableObject {
         receiveTask = nil
         webSocketTask?.cancel(with: .normalClosure, reason: nil)
         webSocketTask = nil
+        isDecodingFrame = false
+        pendingFrameData = nil
         latestFrame = nil
         if resetState {
             state = .disconnected
@@ -187,13 +196,8 @@ final class RemoteClient: ObservableObject {
                     case .string(let text):
                         await self.handleTextMessage(text, generation: generation)
                     case .data(let data):
-                        // Decode JPEG off the main thread for smoother FPS and responsive touch
-                        let decoded = await Task.detached(priority: .userInitiated) {
-                            UIImage(data: data)
-                        }.value
-                        if let image = decoded, self.connectionGeneration == generation {
-                            self.latestFrame = image
-                        }
+                        // Always keep only the newest frame to minimize latency (zero backlog)
+                        self.enqueueLatestFrame(data, generation: generation)
                     @unknown default:
                         break
                     }
@@ -207,6 +211,29 @@ final class RemoteClient: ObservableObject {
                     }
                     break
                 }
+            }
+        }
+    }
+
+    private func enqueueLatestFrame(_ data: Data, generation: Int) {
+        if isDecodingFrame {
+            // Overwrite older queued frame so latency never builds up
+            pendingFrameData = data
+            return
+        }
+        isDecodingFrame = true
+        Task { [weak self] in
+            let image = await Task.detached(priority: .userInitiated) {
+                UIImage(data: data)
+            }.value
+            guard let self else { return }
+            if let image, self.connectionGeneration == generation {
+                self.latestFrame = image
+            }
+            self.isDecodingFrame = false
+            if let next = self.pendingFrameData, self.connectionGeneration == generation {
+                self.pendingFrameData = nil
+                self.enqueueLatestFrame(next, generation: generation)
             }
         }
     }

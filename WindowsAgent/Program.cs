@@ -96,9 +96,18 @@ app.Map("/ws", async context =>
     bool authenticated = false;
     var sendLock = new SemaphoreSlim(1, 1);
     var streamLock = new SemaphoreSlim(1, 1);
+    var frameSignal = new SemaphoreSlim(0, 1);
     bool connectionClosed = false;
     CancellationTokenSource? streamCts = null;
     Task? streamTask = null;
+
+    void WakeStreamer()
+    {
+        if (frameSignal.CurrentCount == 0)
+        {
+            try { frameSignal.Release(); } catch (ObjectDisposedException) { } catch (SemaphoreFullException) { }
+        }
+    }
 
     async Task SendJsonAsync(object payload, CancellationToken ct)
     {
@@ -169,7 +178,9 @@ app.Map("/ws", async context =>
 
             var cts = new CancellationTokenSource();
             streamCts = cts;
+            streamer.ResetChangeDetection();
             int delayMs = Math.Clamp((int)Math.Round(1000.0 / Math.Clamp(fps, 1, 30)), 33, 1000);
+            bool firstFrame = true;
 
             streamTask = Task.Run(async () =>
             {
@@ -178,11 +189,13 @@ app.Map("/ws", async context =>
                     var frameStart = Environment.TickCount64;
                     try
                     {
-                        byte[]? jpeg = streamer.CaptureJpegSafe(maxWidth, quality);
+                        byte[]? jpeg = streamer.CaptureJpegIfChangedSafe(maxWidth, quality, force: firstFrame);
+                        firstFrame = false;
+
                         if (jpeg is not null && jpeg.Length > 0 && !cts.IsCancellationRequested && !connectionClosed && ws.State == WebSocketState.Open)
                         {
                             // Wait briefly for sendLock; drop frame if network is congested
-                            if (await sendLock.WaitAsync(TimeSpan.FromMilliseconds(250), cts.Token))
+                            if (await sendLock.WaitAsync(TimeSpan.FromMilliseconds(200), cts.Token))
                             {
                                 try
                                 {
@@ -203,7 +216,7 @@ app.Map("/ws", async context =>
                     catch (OperationCanceledException)
                     {
                         if (cts.IsCancellationRequested) break;
-                        // Single frame timed out on slow link (e.g. 4G/Tailscale), continue smoothly
+                        // Single frame timed out on slow link (e.g. 5G/Tailscale), continue smoothly
                     }
                     catch (ObjectDisposedException)
                     {
@@ -216,12 +229,18 @@ app.Map("/ws", async context =>
                     catch (Exception ex)
                     {
                         Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] Stream error: {ex.Message}");
-                        try { await Task.Delay(300, cts.Token); } catch (OperationCanceledException) { break; }
+                        try { await Task.Delay(250, cts.Token); } catch (OperationCanceledException) { break; }
                     }
 
                     int elapsed = (int)(Environment.TickCount64 - frameStart);
                     int wait = Math.Max(5, delayMs - elapsed);
-                    try { await Task.Delay(wait, cts.Token); } catch (OperationCanceledException) { break; }
+                    try
+                    {
+                        // Wake up immediately when user clicks/scrolls/types for lower perceived delay
+                        await frameSignal.WaitAsync(wait, cts.Token);
+                    }
+                    catch (OperationCanceledException) { break; }
+                    catch (ObjectDisposedException) { break; }
                 }
             }, cts.Token);
         }
@@ -300,28 +319,33 @@ app.Map("/ws", async context =>
                     int dx = GetInt(root, "dx");
                     int dy = GetInt(root, "dy");
                     NativeInput.MoveRelative(dx, dy);
+                    WakeStreamer();
                     break;
 
                 case "mouse_abs":
                     double nx = GetDouble(root, "x");
                     double ny = GetDouble(root, "y");
                     NativeInput.MoveAbsoluteNormalized(nx, ny);
+                    WakeStreamer();
                     break;
 
                 case "mouse_click":
                     string button = GetString(root, "button", "left");
                     string action = GetString(root, "action", "click");
                     NativeInput.MouseButton(button, action);
+                    WakeStreamer();
                     break;
 
                 case "mouse_scroll":
                     int sdx = GetInt(root, "dx");
                     int sdy = GetInt(root, "dy");
                     NativeInput.Scroll(sdx, sdy);
+                    WakeStreamer();
                     break;
 
                 case "text":
                     NativeInput.TypeText(GetString(root, "text", ""));
+                    WakeStreamer();
                     break;
 
                 case "key":
@@ -335,6 +359,7 @@ app.Map("/ws", async context =>
                             .ToArray();
                     }
                     NativeInput.SendKey(key, mods);
+                    WakeStreamer();
                     break;
 
                 case "screen_start":
@@ -366,6 +391,7 @@ app.Map("/ws", async context =>
     {
         connectionClosed = true;
         await StopStreamingAsync();
+        frameSignal.Dispose();
         sendLock.Dispose();
         streamLock.Dispose();
         Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] Client disconnected: {remoteIp}");

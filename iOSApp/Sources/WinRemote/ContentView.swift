@@ -110,10 +110,21 @@ private struct MainControlView: View {
     @State private var selectedTab = 0
     @State private var showPowerSheet = false
     @State private var showFullscreenScreen = false
+    @State private var dataSaverMode = false
 
     private var machineName: String {
         if case .connected(let name) = client.state { return name }
         return "PC"
+    }
+
+    private func applyStreamProfile() {
+        if dataSaverMode {
+            // Crisp text, ~40% smaller frames for 5G & low delay
+            client.startScreenStream(fps: 12, maxWidth: 1280, quality: 72)
+        } else {
+            // Sharp Full HD for Wi-Fi LAN
+            client.startScreenStream(fps: 15, maxWidth: 1920, quality: 80)
+        }
     }
 
     var body: some View {
@@ -158,18 +169,26 @@ private struct MainControlView: View {
                 }
                 .onChange(of: selectedTab) { _, newTab in
                     if newTab == 1 {
+                        dataSaverMode = client.isLikelyRemoteNetwork
                         showFullscreenScreen = true
-                        client.startScreenStream(fps: 15, maxWidth: 1600, quality: 65)
+                        applyStreamProfile()
                     }
                 }
             }
 
             if showFullscreenScreen {
-                FullscreenScreenView {
-                    showFullscreenScreen = false
-                    selectedTab = 0
-                    client.stopScreenStream()
-                }
+                FullscreenScreenView(
+                    dataSaverMode: $dataSaverMode,
+                    onToggleQuality: {
+                        dataSaverMode.toggle()
+                        applyStreamProfile()
+                    },
+                    onClose: {
+                        showFullscreenScreen = false
+                        selectedTab = 0
+                        client.stopScreenStream()
+                    }
+                )
                 .transition(.opacity)
                 .zIndex(10)
             }
@@ -177,7 +196,7 @@ private struct MainControlView: View {
         .animation(.easeInOut(duration: 0.18), value: showFullscreenScreen)
         .onChange(of: scenePhase) { _, phase in
             if phase == .active && showFullscreenScreen && client.isConnected {
-                client.startScreenStream(fps: 15, maxWidth: 1600, quality: 65)
+                applyStreamProfile()
             }
         }
     }
@@ -303,6 +322,8 @@ private struct TrackpadTab: View {
 
 private struct FullscreenScreenView: View {
     @EnvironmentObject private var client: RemoteClient
+    @Binding var dataSaverMode: Bool
+    let onToggleQuality: () -> Void
     let onClose: () -> Void
 
     @State private var showControls = false
@@ -369,6 +390,14 @@ private struct FullscreenScreenView: View {
                                     tint: dragLock ? .blue : .white
                                 ) {
                                     dragLock.toggle()
+                                }
+
+                                Button(action: onToggleQuality) {
+                                    Text(dataSaverMode ? "5G" : "HD")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundStyle(dataSaverMode ? .green : .yellow)
+                                        .frame(width: 34, height: 34)
+                                        .background(Color.white.opacity(0.12), in: Circle())
                                 }
 
                                 FloatingIconButton(

@@ -376,6 +376,8 @@
   <div class="sim-bar">
     <span class="dot" id="statusDot"></span>
     <span id="statusText">Chưa kết nối</span>
+    <span id="bwText" style="color:var(--muted);font-family:Consolas,monospace;font-size:12px;">0 KB/s</span>
+    <button onclick="toggleQuality()" id="btnQuality" style="display:none;">HD</button>
     <button onclick="toggleOrientation()">Xoay ngang / dọc</button>
     <button onclick="openScreen()" id="btnQuickScreen" style="display:none;">Mở Màn hình</button>
   </div>
@@ -483,6 +485,7 @@
           <button class="close" title="Thoát" onclick="closeScreen()">✕</button>
           <button title="Xoay ngang/dọc" onclick="toggleOrientation()">⟳</button>
           <button id="btnDragLock" title="Chế độ kéo thả" onclick="toggleDragLock()">✋</button>
+          <button id="btnFabQuality" title="Chuyển 5G / HD" onclick="toggleQuality()" style="font-size:10px;font-weight:700;">HD</button>
           <button id="btnFill" title="Fit / Fill" onclick="toggleFill()">⤢</button>
           <button title="Click phải" onclick="sendClick('right','click')">⋮</button>
           <button title="Reset zoom" onclick="resetZoom()">↺</button>
@@ -519,6 +522,13 @@
     let zoom = 1, panX = 0, panY = 0;
     let lastImgUrl = null;
     let imgW = 1920, imgH = 1080;
+    let dataSaver = false;
+    let bytesInSecond = 0;
+    setInterval(() => {
+      const kbps = (bytesInSecond / 1024).toFixed(1);
+      document.getElementById('bwText').textContent = `${kbps} KB/s`;
+      bytesInSecond = 0;
+    }, 1000);
 
     // Default IP chips
     const hosts = [location.hostname || '127.0.0.1', '127.0.0.1', '192.168.101.111', '100.90.190.92']
@@ -591,6 +601,9 @@
             document.getElementById('connectView').classList.remove('active');
             document.getElementById('mainView').classList.add('active');
             document.getElementById('btnQuickScreen').style.display = 'inline-block';
+            document.getElementById('btnQuality').style.display = 'inline-block';
+            dataSaver = ipInput.value.trim().startsWith('100.');
+            updateQualityButtons();
             setStatus('ok', `Đã kết nối: ${msg.machine || ip}`);
             clearInterval(pingTimer);
             pingTimer = setInterval(() => send({ type: 'ping' }), 8000);
@@ -599,6 +612,7 @@
             showError(msg.message || 'Sai mã PIN');
           }
         } else {
+          bytesInSecond += ev.data.size || 0;
           const url = URL.createObjectURL(ev.data);
           pcFrame.onload = () => {
             imgW = pcFrame.naturalWidth || imgW;
@@ -640,6 +654,7 @@
       document.getElementById('mainView').classList.remove('active');
       document.getElementById('connectView').classList.add('active');
       document.getElementById('btnQuickScreen').style.display = 'none';
+      document.getElementById('btnQuality').style.display = 'none';
       connectBtn.textContent = 'Kết nối';
       setStatus('', 'Đã ngắt');
     }
@@ -677,10 +692,34 @@
       document.getElementById('tabBtn2').classList.toggle('active', idx === 2);
     }
 
+    function updateQualityButtons() {
+      const label = dataSaver ? '5G' : 'HD';
+      const b1 = document.getElementById('btnQuality');
+      const b2 = document.getElementById('btnFabQuality');
+      if (b1) b1.textContent = label;
+      if (b2) {
+        b2.textContent = label;
+        b2.style.color = dataSaver ? '#30d158' : '#ffd60a';
+      }
+    }
+    function applyStreamProfile() {
+      if (dataSaver) {
+        send({ type: 'screen_start', fps: 12, maxWidth: 1280, quality: 72 });
+      } else {
+        send({ type: 'screen_start', fps: 15, maxWidth: 1920, quality: 80 });
+      }
+    }
+    function toggleQuality() {
+      dataSaver = !dataSaver;
+      updateQualityButtons();
+      if (connected && screenOverlay.classList.contains('active')) {
+        applyStreamProfile();
+      }
+    }
     function openScreen() {
       if (!connected) return;
       screenOverlay.classList.add('active');
-      send({ type: 'screen_start', fps: 15, maxWidth: 1600, quality: 65 });
+      applyStreamProfile();
       layoutFrame();
     }
     function closeScreen() {
