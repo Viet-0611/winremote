@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import SwiftUI
 import UIKit
@@ -25,7 +26,7 @@ final class RemoteClient: ObservableObject {
         didSet { UserDefaults.standard.set(port, forKey: "winremote.port") }
     }
     @Published var pin: String {
-        didSet { UserDefaults.standard.set(pin, forKey: "winremote.pin") }
+        didSet { KeychainHelper.save(pin, for: "winremote.pin") }
     }
     @Published var recentHosts: [String]
 
@@ -61,14 +62,24 @@ final class RemoteClient: ObservableObject {
         config.waitsForConnectivity = false
         self.session = URLSession(configuration: config)
 
-        let savedHost = UserDefaults.standard.string(forKey: "winremote.host") ?? "192.168.101.111"
+        let savedHost = UserDefaults.standard.string(forKey: "winremote.host") ?? "100.90.190.92"
         self.host = savedHost
         self.port = UserDefaults.standard.string(forKey: "winremote.port") ?? "8765"
-        self.pin = UserDefaults.standard.string(forKey: "winremote.pin") ?? ""
+
+        // Load PIN from iOS Keychain (migrate once from legacy UserDefaults if present)
+        if let keychainPin = KeychainHelper.load(for: "winremote.pin") {
+            self.pin = keychainPin
+        } else if let legacyPin = UserDefaults.standard.string(forKey: "winremote.pin"), !legacyPin.isEmpty {
+            self.pin = legacyPin
+            KeychainHelper.save(legacyPin, for: "winremote.pin")
+            UserDefaults.standard.removeObject(forKey: "winremote.pin")
+        } else {
+            self.pin = ""
+        }
 
         let savedRecent = UserDefaults.standard.stringArray(forKey: "winremote.recentHosts") ?? []
         if savedRecent.isEmpty {
-            self.recentHosts = ["192.168.101.111", "100.90.190.92"]
+            self.recentHosts = ["100.90.190.92", "192.168.101.111"]
         } else {
             self.recentHosts = savedRecent
         }
@@ -99,7 +110,7 @@ final class RemoteClient: ObservableObject {
         task.resume()
 
         state = .authenticating
-        sendJSON(["type": "auth", "pin": trimmedPin])
+        // Wait for server's auth_challenge nonce before sending HMAC-SHA256 proof (never sends raw PIN!)
         listen(task: task, generation: gen)
 
         // Hard timeout so UI never hangs forever on "Đang kết nối..."
@@ -266,6 +277,16 @@ final class RemoteClient: ObservableObject {
         }
 
         switch type {
+        case "auth_challenge":
+            guard let nonce = json["nonce"] as? String, !nonce.isEmpty else {
+                failConnection(generation: generation, message: "Thiếu mã xác thực từ PC")
+                return
+            }
+            let trimmedPin = pin.trimmingCharacters(in: .whitespacesAndNewlines)
+            let key = SymmetricKey(data: Data(trimmedPin.utf8))
+            let mac = HMAC<SHA256>.authenticationCode(for: Data(nonce.utf8), using: key)
+            let proofHex = mac.map { String(format: "%02x", $0) }.joined()
+            sendJSON(["type": "auth", "proof": proofHex])
         case "auth_ok":
             connectTimeoutTask?.cancel()
             connectTimeoutTask = nil

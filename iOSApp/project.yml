@@ -28,6 +28,7 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         NSLocalNetworkUsageDescription: WinRemote needs local network access to connect to your Windows PC.
+        NSFaceIDUsageDescription: WinRemote uses Face ID to protect remote PC power actions.
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
     settings:

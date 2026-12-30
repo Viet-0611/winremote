@@ -1,3 +1,4 @@
+import LocalAuthentication
 import SwiftUI
 import UIKit
 
@@ -94,7 +95,7 @@ private struct ConnectView: View {
                 }
 
                 Section("Hướng dẫn nhanh") {
-                    Text("1. Chạy WindowsAgent trên máy tính Windows.\n2. Nhập IP và mã PIN hiển thị trên cửa sổ console.\n3. Đảm bảo iPhone và PC cùng mạng Wi-Fi (hoặc Tailscale).")
+                    Text("1. Chạy WindowsAgent trên máy tính Windows.\n2. Dùng Tailscale (100.90.190.92) để bảo mật tối đa — Wi-Fi LAN bị khóa mặc định chống hacker Wi-Fi.\n3. PIN được lưu trong iOS Keychain và xác thực bằng HMAC-SHA256 (không gửi PIN thô).")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -115,6 +116,23 @@ private struct MainControlView: View {
     private var machineName: String {
         if case .connected(let name) = client.state { return name }
         return "PC"
+    }
+
+    private func runProtectedAction(_ action: @escaping @MainActor () -> Void) {
+        let context = LAContext()
+        var error: NSError?
+        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
+            action()
+            return
+        }
+        context.evaluatePolicy(
+            .deviceOwnerAuthentication,
+            localizedReason: "Xác nhận trước khi thực hiện thao tác nguồn trên PC"
+        ) { success, _ in
+            if success {
+                Task { @MainActor in action() }
+            }
+        }
     }
 
     private func applyStreamProfile() {
@@ -162,9 +180,9 @@ private struct MainControlView: View {
                 }
                 .confirmationDialog("Điều khiển hệ thống", isPresented: $showPowerSheet, titleVisibility: .visible) {
                     Button("Khóa màn hình (Lock)") { client.systemAction("lock") }
-                    Button("Ngủ (Sleep)") { client.systemAction("sleep") }
-                    Button("Khởi động lại (Restart)", role: .destructive) { client.systemAction("restart") }
-                    Button("Tắt máy (Shutdown)", role: .destructive) { client.systemAction("shutdown") }
+                    Button("Ngủ (Sleep)") { runProtectedAction { client.systemAction("sleep") } }
+                    Button("Khởi động lại (Restart)", role: .destructive) { runProtectedAction { client.systemAction("restart") } }
+                    Button("Tắt máy (Shutdown)", role: .destructive) { runProtectedAction { client.systemAction("shutdown") } }
                     Button("Hủy", role: .cancel) {}
                 }
                 .onChange(of: selectedTab) { _, newTab in
