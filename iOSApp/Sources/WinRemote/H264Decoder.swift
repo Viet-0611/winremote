@@ -202,7 +202,7 @@ final class H264Decoder: @unchecked Sendable {
         guard createBlockStatus == kCMBlockBufferNoErr, let blockBuffer else { return }
 
         let copyStatus = avccData.withUnsafeBytes { raw in
-            guard let ptr = raw.baseAddress else { return kCMBlockBufferParamErr }
+            guard let ptr = raw.baseAddress else { return kCMBlockBufferBadPointerParameterErr }
             return CMBlockBufferReplaceDataBytes(
                 with: ptr,
                 blockBuffer: blockBuffer,
