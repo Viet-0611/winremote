@@ -1,4 +1,3 @@
-import LocalAuthentication
 import SwiftUI
 import UIKit
 
@@ -118,23 +117,6 @@ private struct MainControlView: View {
         return "PC"
     }
 
-    private func runProtectedAction(_ action: @escaping @MainActor () -> Void) {
-        let context = LAContext()
-        var error: NSError?
-        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
-            action()
-            return
-        }
-        context.evaluatePolicy(
-            .deviceOwnerAuthentication,
-            localizedReason: "Xác nhận trước khi thực hiện thao tác nguồn trên PC"
-        ) { success, _ in
-            if success {
-                Task { @MainActor in action() }
-            }
-        }
-    }
-
     private func applyStreamProfile() {
         if dataSaverMode {
             // H.264 30 FPS, 1280px, ~1200 kbps (~85% less 5G data than JPEG!)
@@ -180,9 +162,9 @@ private struct MainControlView: View {
                 }
                 .confirmationDialog("Điều khiển hệ thống", isPresented: $showPowerSheet, titleVisibility: .visible) {
                     Button("Khóa màn hình (Lock)") { client.systemAction("lock") }
-                    Button("Ngủ (Sleep)") { runProtectedAction { client.systemAction("sleep") } }
-                    Button("Khởi động lại (Restart)", role: .destructive) { runProtectedAction { client.systemAction("restart") } }
-                    Button("Tắt máy (Shutdown)", role: .destructive) { runProtectedAction { client.systemAction("shutdown") } }
+                    Button("Ngủ (Sleep)") { client.systemAction("sleep") }
+                    Button("Khởi động lại (Restart)", role: .destructive) { client.systemAction("restart") }
+                    Button("Tắt máy (Shutdown)", role: .destructive) { client.systemAction("shutdown") }
                     Button("Hủy", role: .cancel) {}
                 }
                 .onChange(of: selectedTab) { _, newTab in
