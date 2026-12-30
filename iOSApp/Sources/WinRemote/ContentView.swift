@@ -119,11 +119,11 @@ private struct MainControlView: View {
 
     private func applyStreamProfile() {
         if dataSaverMode {
-            // Crisp text, ~40% smaller frames for 5G & low delay
-            client.startScreenStream(fps: 12, maxWidth: 1280, quality: 72)
+            // Smooth 24 FPS, crisp & compact for 5G low delay
+            client.startScreenStream(fps: 24, maxWidth: 1280, quality: 65)
         } else {
-            // Sharp Full HD for Wi-Fi LAN
-            client.startScreenStream(fps: 15, maxWidth: 1920, quality: 80)
+            // Smooth 30 FPS, sharp HD for Wi-Fi LAN
+            client.startScreenStream(fps: 30, maxWidth: 1600, quality: 75)
         }
     }
 

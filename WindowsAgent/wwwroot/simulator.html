@@ -478,7 +478,7 @@
 
     <!-- Fullscreen Screen Overlay -->
     <div id="screenOverlay">
-      <img id="pcFrame" alt="" />
+      <canvas id="pcFrame"></canvas>
       <div id="screenPlaceholder">Đang tải màn hình PC...</div>
       <div class="fab-wrap">
         <div class="fab-pill" id="fabPill">
@@ -509,6 +509,7 @@
     const statusText = document.getElementById('statusText');
     const screenOverlay = document.getElementById('screenOverlay');
     const pcFrame = document.getElementById('pcFrame');
+    const pcCtx = pcFrame.getContext('2d', { alpha: false });
     const screenPlaceholder = document.getElementById('screenPlaceholder');
 
     let ws = null;
@@ -520,14 +521,18 @@
     let screenDragLock = false;
     let fillScreen = false;
     let zoom = 1, panX = 0, panY = 0;
-    let lastImgUrl = null;
+    let isDecoding = false;
+    let pendingBlob = null;
     let imgW = 1920, imgH = 1080;
-    let dataSaver = false;
+    // 0 = HD (30 FPS), 1 = 5G (24 FPS), 2 = 60 FPS
+    let qualityMode = 0;
     let bytesInSecond = 0;
+    let framesInSecond = 0;
     setInterval(() => {
       const kbps = (bytesInSecond / 1024).toFixed(1);
-      document.getElementById('bwText').textContent = `${kbps} KB/s`;
+      document.getElementById('bwText').textContent = `${kbps} KB/s • ${framesInSecond} FPS`;
       bytesInSecond = 0;
+      framesInSecond = 0;
     }, 1000);
 
     // Default IP chips
@@ -602,7 +607,7 @@
             document.getElementById('mainView').classList.add('active');
             document.getElementById('btnQuickScreen').style.display = 'inline-block';
             document.getElementById('btnQuality').style.display = 'inline-block';
-            dataSaver = ipInput.value.trim().startsWith('100.');
+            qualityMode = ipInput.value.trim().startsWith('100.') ? 1 : 0;
             updateQualityButtons();
             setStatus('ok', `Đã kết nối: ${msg.machine || ip}`);
             clearInterval(pingTimer);
@@ -613,16 +618,7 @@
           }
         } else {
           bytesInSecond += ev.data.size || 0;
-          const url = URL.createObjectURL(ev.data);
-          pcFrame.onload = () => {
-            imgW = pcFrame.naturalWidth || imgW;
-            imgH = pcFrame.naturalHeight || imgH;
-            screenPlaceholder.style.display = 'none';
-            layoutFrame();
-          };
-          pcFrame.src = url;
-          if (lastImgUrl) URL.revokeObjectURL(lastImgUrl);
-          lastImgUrl = url;
+          enqueueFrame(ev.data);
         }
       };
 
@@ -692,25 +688,56 @@
       document.getElementById('tabBtn2').classList.toggle('active', idx === 2);
     }
 
+    function enqueueFrame(blob) {
+      if (isDecoding) {
+        pendingBlob = blob;
+        return;
+      }
+      isDecoding = true;
+      createImageBitmap(blob).then(bmp => {
+        if (pcFrame.width !== bmp.width || pcFrame.height !== bmp.height) {
+          pcFrame.width = bmp.width;
+          pcFrame.height = bmp.height;
+          imgW = bmp.width;
+          imgH = bmp.height;
+          layoutFrame();
+        }
+        pcCtx.drawImage(bmp, 0, 0);
+        bmp.close();
+        screenPlaceholder.style.display = 'none';
+        framesInSecond++;
+      }).catch(() => {}).finally(() => {
+        isDecoding = false;
+        if (pendingBlob) {
+          const next = pendingBlob;
+          pendingBlob = null;
+          enqueueFrame(next);
+        }
+      });
+    }
+
     function updateQualityButtons() {
-      const label = dataSaver ? '5G' : 'HD';
+      const labels = ['HD 30', '5G 24', '60 FPS'];
+      const colors = ['#ffd60a', '#30d158', '#64d2ff'];
       const b1 = document.getElementById('btnQuality');
       const b2 = document.getElementById('btnFabQuality');
-      if (b1) b1.textContent = label;
+      if (b1) b1.textContent = labels[qualityMode];
       if (b2) {
-        b2.textContent = label;
-        b2.style.color = dataSaver ? '#30d158' : '#ffd60a';
+        b2.textContent = qualityMode === 0 ? 'HD' : (qualityMode === 1 ? '5G' : '60');
+        b2.style.color = colors[qualityMode];
       }
     }
     function applyStreamProfile() {
-      if (dataSaver) {
-        send({ type: 'screen_start', fps: 12, maxWidth: 1280, quality: 72 });
+      if (qualityMode === 1) {
+        send({ type: 'screen_start', fps: 24, maxWidth: 1280, quality: 65 });
+      } else if (qualityMode === 2) {
+        send({ type: 'screen_start', fps: 60, maxWidth: 1280, quality: 62 });
       } else {
-        send({ type: 'screen_start', fps: 15, maxWidth: 1920, quality: 80 });
+        send({ type: 'screen_start', fps: 30, maxWidth: 1600, quality: 75 });
       }
     }
     function toggleQuality() {
-      dataSaver = !dataSaver;
+      qualityMode = (qualityMode + 1) % 3;
       updateQualityButtons();
       if (connected && screenOverlay.classList.contains('active')) {
         applyStreamProfile();

@@ -179,7 +179,8 @@ app.Map("/ws", async context =>
             var cts = new CancellationTokenSource();
             streamCts = cts;
             streamer.ResetChangeDetection();
-            int delayMs = Math.Clamp((int)Math.Round(1000.0 / Math.Clamp(fps, 1, 30)), 33, 1000);
+            // Allow up to 60 FPS (16ms interval) for smoother motion & lower latency
+            int delayMs = Math.Clamp((int)Math.Round(1000.0 / Math.Clamp(fps, 1, 60)), 16, 1000);
             bool firstFrame = true;
 
             streamTask = Task.Run(async () =>
@@ -189,20 +190,20 @@ app.Map("/ws", async context =>
                     var frameStart = Environment.TickCount64;
                     try
                     {
-                        byte[]? jpeg = streamer.CaptureJpegIfChangedSafe(maxWidth, quality, force: firstFrame);
+                        ReadOnlyMemory<byte> jpeg = streamer.CaptureJpegIfChangedSafe(maxWidth, quality, force: firstFrame);
                         firstFrame = false;
 
-                        if (jpeg is not null && jpeg.Length > 0 && !cts.IsCancellationRequested && !connectionClosed && ws.State == WebSocketState.Open)
+                        if (!jpeg.IsEmpty && !cts.IsCancellationRequested && !connectionClosed && ws.State == WebSocketState.Open)
                         {
-                            // Wait briefly for sendLock; drop frame if network is congested
-                            if (await sendLock.WaitAsync(TimeSpan.FromMilliseconds(200), cts.Token))
+                            // Wait briefly for sendLock; drop frame instead of building latency backlog
+                            if (await sendLock.WaitAsync(TimeSpan.FromMilliseconds(60), cts.Token))
                             {
                                 try
                                 {
                                     if (!connectionClosed && ws.State == WebSocketState.Open)
                                     {
                                         using var sendTimeout = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
-                                        sendTimeout.CancelAfter(TimeSpan.FromSeconds(2));
+                                        sendTimeout.CancelAfter(TimeSpan.FromSeconds(1));
                                         await ws.SendAsync(jpeg, WebSocketMessageType.Binary, true, sendTimeout.Token);
                                     }
                                 }
